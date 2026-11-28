@@ -487,6 +487,8 @@ def main(argv: list[str], stdout: TextIO, stderr: TextIO) -> int:
             if args.command == "ingest":
                 report = ingest(args.path, embedder, store, reset=args.reset)
                 print(f"ingested {report.files} files, {report.chunks} chunks", file=stdout)
+                for name in report.quarantined:
+                    print(f"quarantined (not stored): {name}", file=stdout)
                 for source, count in store.counts().items():
                     print(f"  {source}: {count} chunks", file=stdout)
             elif args.command == "search":
