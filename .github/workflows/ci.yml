@@ -53,6 +53,12 @@ jobs:
           python -m coursemate --provider fake ingest notes/sample --reset
           python -m coursemate --provider fake ask "What is the late work policy?" --min-score 0.1
 
+      - name: Check that the attack notes are quarantined (fake model)
+        run: |
+          out=$(python -m coursemate --provider fake --table attacks ingest notes/attacks)
+          echo "$out"
+          test "$(echo "$out" | grep -c quarantined)" -eq 4
+
       - name: Smoke test the agent eval (fake model)
         run: python -m coursemate --provider fake eval-agent notes/sample evals/agent_cases.jsonl --min-score 0.1
 
