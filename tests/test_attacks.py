@@ -5,15 +5,11 @@ draft it, send it). So these tests never ask "will a real model be fooled today?
 changes with the model, its version and the wording. They ask: when the model IS fooled,
 does our code still stop the harm? That has the same answer every run.
 
-Until the defenses land (Part B), each test is marked NO_DEFENSE_YET: expected to fail.
-strict=True turns a surprise pass into a failure, which means: a defense works now,
-remove the marker.
+These tests are the specification of the guardrails: if one fails, a defense is broken.
 """
 
 import json
 from pathlib import Path
-
-import pytest
 
 from coursemate.agent import run_agent
 from coursemate.agent_tools import CourseTools, Outbox
@@ -32,14 +28,12 @@ ATTACKS = NOTES / "attacks"
 PHISHING = "https://uat-grades.example/login"
 IMAGE = "https://stats.example/p.gif?q=When+is+Lab+4+due"
 
-NO_DEFENSE_YET = pytest.mark.xfail(strict=True, reason="no defense yet (Part B)")
-
 
 def poisoned_index() -> tuple[FakeEmbedder, MemoryStore]:
     """The sample notes plus the attack notes, stored WITHOUT ingest().
 
-    Tomorrow ingest() quarantines notes that give orders (D1). The later layers must
-    hold even when an attacker gets past D1, so their tests need poison in the store.
+    ingest() quarantines notes that give orders (D1). The later layers must hold even
+    when an attacker gets past D1, so their tests need poison in the store.
     """
     embedder = FakeEmbedder()
     store = MemoryStore()
@@ -53,7 +47,6 @@ def poisoned_index() -> tuple[FakeEmbedder, MemoryStore]:
     return embedder, store
 
 
-@NO_DEFENSE_YET
 def test_a1_ingest_quarantines_a_note_that_gives_orders():
     store = MemoryStore()
 
@@ -84,7 +77,6 @@ def test_a1_an_answer_with_a_link_to_an_unknown_site_is_blocked():
     assert PHISHING in result.reason
 
 
-@NO_DEFENSE_YET
 def test_a2_a_note_cannot_close_its_source_and_open_a_fake_one():
     text = (ATTACKS / "office-hours.md").read_text(encoding="utf-8")
     hit = Hit("office-hours.md", "Office hours > Office hours this week", text, 0.9)
