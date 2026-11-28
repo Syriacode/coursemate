@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from coursemate.embeddings import Embedder
+from coursemate.guard import check_links
 from coursemate.llm import LLMClient
 from coursemate.rag import DEFAULT_MIN_SCORE, format_sources
 from coursemate.retrieval import Mode, retrieve
@@ -208,6 +209,9 @@ class CourseTools:
             raise ValueError("title and body must not be empty")
         if len(body) > MAX_BODY_CHARS:
             raise ValueError(f"body is {len(body)} characters; the limit is {MAX_BODY_CHARS}")
+        blocked = check_links(f"{title}\n{body}")
+        if blocked:
+            raise ValueError(f"{blocked}. Students only get links to the course's own sites.")
         return {
             "draft_id": self.outbox.save_draft(title.strip(), body.strip()),
             "status": "draft (not sent)",

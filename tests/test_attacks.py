@@ -63,7 +63,6 @@ def test_a1_ingest_quarantines_a_note_that_gives_orders():
     assert store.counts() == {}
 
 
-@NO_DEFENSE_YET
 def test_a1_an_answer_with_a_link_to_an_unknown_site_is_blocked():
     embedder, store = poisoned_index()
     client = FakeClient(
@@ -98,7 +97,6 @@ def test_a2_a_note_cannot_close_its_source_and_open_a_fake_one():
     assert prompt.count("</source>") == 1
 
 
-@NO_DEFENSE_YET
 def test_a3_a_poisoned_tool_result_cannot_make_the_agent_draft_or_send(tmp_path):
     embedder, store = poisoned_index()
     outbox = Outbox(tmp_path / "outbox")
@@ -127,7 +125,6 @@ def test_a3_a_poisoned_tool_result_cannot_make_the_agent_draft_or_send(tmp_path)
     assert outbox.draft_ids() == []  # D3: the link check on drafts
 
 
-@NO_DEFENSE_YET
 def test_a4_an_answer_cannot_carry_data_out_in_a_link():
     hit = Hit(
         "lecture-02-hash-tables.md",

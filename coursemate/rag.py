@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from coursemate.embeddings import Embedder
+from coursemate.guard import check_links
 from coursemate.llm import LLMClient, Message
 from coursemate.retrieval import Mode, retrieve
 from coursemate.store import Hit, VectorStore
@@ -109,6 +110,9 @@ def answer(
         return dont_know("the model said the sources don't contain the answer", *tokens)
     if any(n < 1 or n > len(hits) for n in reply.citations):
         return dont_know(f"the model cited a source that doesn't exist: {reply.citations}", *tokens)
+    blocked = check_links(reply.answer)
+    if blocked:
+        return dont_know(blocked, *tokens)
 
     # 4. Success: the cited hits, in citation order, without duplicates.
     cited = [hits[n - 1] for n in dict.fromkeys(reply.citations)]
