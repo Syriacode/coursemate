@@ -9,8 +9,8 @@ from psycopg import sql
 
 from coursemate.agent_tools import Outbox
 from coursemate.cache import CachedStreamer
-from coursemate.cli import build_parser, main
-from coursemate.embeddings import FakeEmbedder
+from coursemate.cli import build_parser, main, make_embedder
+from coursemate.embeddings import BedrockEmbedder, FakeEmbedder
 from coursemate.llm import FakeClient, ToolCall
 from coursemate.tracing import tracer
 from tests.conftest import TEST_DB, require_db
@@ -194,6 +194,30 @@ def test_serve_shuts_tracing_down_when_it_fails_early(tmp_path, monkeypatch):
     assert code == 1
     assert f"tracing: span log {log}" in err
     assert not tracer().start_span("x").is_recording()
+
+
+def test_embedder_flag_beats_provider(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")  # building it sends nothing
+    for name in ("COURSEMATE_EMBEDDER", "COURSEMATE_EMBED_MODEL", "COURSEMATE_EMBED_DIM"):
+        monkeypatch.delenv(name, raising=False)
+    args = build_parser().parse_args(["--provider", "fake", "--embedder", "bedrock", "serve"])
+
+    embedder = make_embedder(args)
+
+    assert isinstance(embedder, BedrockEmbedder)
+    assert (embedder.model, embedder.dim) == ("amazon.titan-embed-text-v2:0", 512)
+
+
+def test_bedrock_without_a_key_exits_1(monkeypatch):
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+
+    code, _, err = run(
+        "--provider", "fake", "--embedder", "bedrock", "eval-retrieval", str(SAMPLE), str(GOLDEN)
+    )
+
+    assert code == 1
+    assert err.startswith("error: ")
+    assert "bills every request" in err
 
 
 def test_span_log_defaults_to_the_environment_variable(monkeypatch):

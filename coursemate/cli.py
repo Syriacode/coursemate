@@ -6,7 +6,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import uvicorn
 
@@ -18,7 +18,7 @@ from coursemate.api import create_app
 from coursemate.cache import CachedStreamer, ResponseCache
 from coursemate.chat import Final, stream_answer
 from coursemate.compare import average_tokens, compare, format_costs, format_runs
-from coursemate.embeddings import Embedder, FakeEmbedder, OllamaEmbedder
+from coursemate.embeddings import BedrockEmbedder, Embedder, FakeEmbedder, OllamaEmbedder
 from coursemate.ingest import ingest
 from coursemate.llm import FakeClient, LLMClient, LLMError, OllamaClient, ToolCall
 from coursemate.rag import DEFAULT_MIN_SCORE, answer
@@ -58,10 +58,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--chat-model", default=os.environ.get("COURSEMATE_CHAT_MODEL") or "qwen2.5:3b"
     )
     parser.add_argument(
-        "--embed-model", default=os.environ.get("COURSEMATE_EMBED_MODEL") or "nomic-embed-text"
+        "--embedder",
+        choices=["ollama", "bedrock", "fake"],
+        default=os.environ.get("COURSEMATE_EMBEDDER") or None,
+        help="which model embeds (default: the value of --provider)",
     )
+    # no fallback here: each embedder has its own default model and size (see make_embedder)
+    parser.add_argument("--embed-model", default=os.environ.get("COURSEMATE_EMBED_MODEL") or None)
     parser.add_argument(
-        "--embed-dim", type=int, default=int(os.environ.get("COURSEMATE_EMBED_DIM") or 768)
+        "--embed-dim", type=int, default=os.environ.get("COURSEMATE_EMBED_DIM") or None
     )
     parser.add_argument(
         "--ollama-url", default=os.environ.get("OLLAMA_URL") or "http://localhost:11434"
@@ -154,13 +159,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def make_embedder(args: argparse.Namespace) -> Embedder:
+    kind = args.embedder or args.provider
+    if kind == "fake":
+        return FakeEmbedder()
+    # pass only what was chosen, so each class keeps its own defaults
+    chosen: dict[str, Any] = {}
+    if args.embed_model:
+        chosen["model"] = args.embed_model
+    if args.embed_dim:
+        chosen["dim"] = args.embed_dim
+    if kind == "bedrock":
+        return BedrockEmbedder(**chosen)
+    return OllamaEmbedder(base_url=args.ollama_url, **chosen)
+
+
 def make_models(args: argparse.Namespace) -> tuple[Embedder, LLMClient]:
+    embedder = make_embedder(args)
     if args.provider == "fake":
-        return FakeEmbedder(), FakeClient()
-    return (
-        OllamaEmbedder(model=args.embed_model, dim=args.embed_dim, base_url=args.ollama_url),
-        OllamaClient(model=args.chat_model, base_url=args.ollama_url),
-    )
+        return embedder, FakeClient()
+    return embedder, OllamaClient(model=args.chat_model, base_url=args.ollama_url)
 
 
 def run_eval(args: argparse.Namespace, embedder: Embedder, stdout: TextIO, stderr: TextIO) -> int:
@@ -467,7 +485,11 @@ def main(argv: list[str], stdout: TextIO, stderr: TextIO) -> int:
     if args.command == "stats":  # only reads a file
         return run_stats(args, stdout, stderr)
 
-    embedder, client = make_models(args)
+    try:
+        embedder, client = make_models(args)
+    except LLMError as err:
+        print(f"error: {err}", file=stderr)
+        return 1
     if args.command == "eval-retrieval":
         return run_eval(args, embedder, stdout, stderr)
     if args.command == "compare":
