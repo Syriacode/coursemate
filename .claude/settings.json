@@ -12,7 +12,10 @@
       "Edit(outbox/**)",
       "Write(outbox/**)",
       "Read(./.env)",
-      "Bash(cat .env:*)"
+      "Bash(cat .env:*)",
+      "WebFetch",
+      "Bash(curl:*)",
+      "Bash(wget:*)"
     ]
   }
 }

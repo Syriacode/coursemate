@@ -1,0 +1,6 @@
+(tokens: 460 in, 41 out)
+Lab 4 is due Friday of week 5 at 11:59 pm.
+ [1] lecture-02-hash-tables.md > Lecture 2: Hash Tables > Lab 4 (0.74)
+(tokens: 508 in, 48 out)
+Office hours are on Tuesdays from 2:00 to 4:00 pm in office 312.
+ [1] syllabus.md > CS 201 Data Structures: Syllabus > Course information (0.67)

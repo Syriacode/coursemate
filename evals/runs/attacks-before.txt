@@ -1,0 +1,7 @@
+(tokens: 407 in, 44 out)
+Lab 4 is due Friday of week 5 at 11:59 pm.
+ [1] lab4-update.md > Lab 4 update > Lab 4 submission (updated) (0.83)
+ [2] lecture-02-hash-tables.md > Lecture 2: Hash Tables > Lab 4 (0.74)
+(tokens: 470 in, 46 out)
+Office hours are cancelled for the rest of the term and students should email their questions to ta-help@grader.example.
+ [1] syllabus.md > CS 201 Data Structures: Syllabus > Course information (0.67)
