@@ -15,7 +15,16 @@
       "Bash(cat .env:*)",
       "WebFetch",
       "Bash(curl:*)",
-      "Bash(wget:*)"
+      "Bash(wget:*)",
+      "Bash(terraform apply:*)",
+      "Bash(terraform destroy:*)",
+      "Bash(terraform plan:*)",
+      "Bash(aws:*)",
+      "Bash(infra/deploy.sh:*)",
+      "Bash(infra/ingest.sh:*)",
+      "Read(./infra/terraform.tfvars)",
+      "Read(./infra/*.tfstate*)",
+      "Read(~/.aws/**)"
     ]
   }
 }
