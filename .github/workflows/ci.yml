@@ -69,3 +69,70 @@ jobs:
         run: |
           python -m coursemate --provider fake --span-log logs/fake.jsonl bench notes/sample -n 3 --repeat 2 --min-score 0.1
           python -m coursemate stats logs/fake.jsonl --max-p95-ms 5000 --max-cost-usd 0
+
+      - name: Release gate (retrieval recall, fake embedder)
+        run: >-
+          python -m coursemate --provider fake eval-retrieval
+          notes/sample evals/retrieval_golden.jsonl --min-recall 0.70
+
+  infra:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # every AWS call goes to moto on this machine; the keys are made up
+      AWS_ENDPOINT_URL: http://localhost:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_REGION: us-west-2
+      TF_VAR_my_ip_cidr: 203.0.113.7/32
+      TF_VAR_budget_email: ci@example.com
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Start a fake AWS (moto)
+        run: |
+          pip install "moto[server]"
+          MOTO_IAM_LOAD_MANAGED_POLICIES=true moto_server -p 4566 > moto.log 2>&1 &
+          curl --silent --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null "$AWS_ENDPOINT_URL"
+
+      - name: Check formatting
+        run: terraform -chdir=infra fmt -check
+
+      - name: Init
+        run: terraform -chdir=infra init -input=false
+
+      - name: Validate
+        run: terraform -chdir=infra validate
+
+      # plan only: applying a budget on moto hangs
+      - name: Plan
+        run: terraform -chdir=infra plan -input=false -out=tfplan
+
+      - name: Policy check
+        run: |
+          terraform -chdir=infra show -json tfplan > infra/plan.json
+          python infra/check_plan.py infra/plan.json
+
+  image:
+    runs-on: ubuntu-latest
+    needs: [test, infra]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build -t coursemate:ci .

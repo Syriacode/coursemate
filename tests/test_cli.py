@@ -317,6 +317,18 @@ def test_eval_retrieval_with_fake_models():
     assert "questions: 13 keyword, 12 paraphrase" in out
 
 
+def test_eval_retrieval_release_gate():
+    args = ["--provider", "fake", "eval-retrieval", str(SAMPLE), str(GOLDEN), "--min-recall"]
+
+    code, out, _ = run(*args, "0.70")
+    assert code == 0
+    assert out.splitlines()[-1] == "gate passed: vector recall@3 0.76 >= 0.70"
+
+    code, _, err = run(*args, "0.80")
+    assert code == 1
+    assert "GATE FAILED: vector recall@3 0.76 < 0.80" in err
+
+
 def test_eval_retrieval_can_save_the_run(tmp_path):
     golden = Path(__file__).parents[1] / "evals" / "retrieval_golden.jsonl"
     saved = tmp_path / "runs" / "fake.json"

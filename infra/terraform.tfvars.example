@@ -1,0 +1,7 @@
+# Copy this file to terraform.tfvars (git-ignored) and put in your own values. Used for real AWS only.
+
+# Your public IP (curl -s https://checkip.amazonaws.com) followed by /32.
+my_ip_cidr = "203.0.113.7/32"
+
+# Where the budget alerts are sent.
+budget_email = "you@example.com"

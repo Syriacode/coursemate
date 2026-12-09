@@ -99,6 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     eval_parser.add_argument("golden", type=Path)
     eval_parser.add_argument("--show-misses", action="store_true")
     eval_parser.add_argument("--save", type=Path, metavar="PATH")
+    eval_parser.add_argument(
+        "--min-recall", type=float, metavar="R", help="exit 1 if vector recall@3 is below R"
+    )
     serve_parser = subcommands.add_parser("serve")
     serve_parser.add_argument(
         "--llm",
@@ -200,6 +203,12 @@ def run_eval(args: argparse.Namespace, embedder: Embedder, stdout: TextIO, stder
             print(line, file=stdout)
     if args.save:
         print(f"saved run to {args.save}", file=stdout)
+    if args.min_recall is not None:
+        recall = next(result for result in results if result.mode == "vector").recall(3)
+        if recall < args.min_recall:
+            print(f"GATE FAILED: vector recall@3 {recall:.2f} < {args.min_recall:.2f}", file=stderr)
+            return 1
+        print(f"gate passed: vector recall@3 {recall:.2f} >= {args.min_recall:.2f}", file=stdout)
     return 0
 
 
