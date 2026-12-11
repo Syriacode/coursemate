@@ -401,6 +401,89 @@ In the run after, the agent returned an empty reply, so A3 was not tested on the
 - **Only the `ingest` command reports quarantined chunks;** the in-memory index (evals, `mcp_server --fake`) drops them silently.
 - **Notes indexed before the quarantine** stay in a table until they are ingested again.
 
+## Deploy to AWS
+
+CourseMate runs on AWS from files, not clicks: `infra/` holds the whole setup in Terraform. The Terraform plans
+and validates in CI on a fake AWS (moto) for $0. **Status:** it has not been deployed to a real AWS account yet.
+
+```text
+                      ┌──────────────────────── AWS us-west-2, default VPC ─────────────────────────┐
+ your laptop          │                                                                              │
+ 203.0.113.7 ──:8000──▶ [sg app] ECS Fargate task ──:5432──▶ [sg db] RDS Postgres 17 + pgvector      │
+   │                  │   image from ECR │  secrets at start ◀── Secrets Manager: DB password, API key │
+   │                  │                  └── HTTPS ──▶ Bedrock: gpt-oss-20b, Titan Embeddings V2      │
+   │  docker push ──▶ ECR       logs ──▶ CloudWatch Logs       budget alarm ($5) ──▶ your email       │
+   │  terraform apply └──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### What runs where
+
+| On your laptop | On AWS | Why |
+|---|---|---|
+| `py -m coursemate serve` | the same code as an image in **ECR**, run by **ECS Fargate** | no server to manage |
+| Postgres + pgvector in `docker compose` | **RDS for PostgreSQL** 17 (`db.t4g.micro`) | patches and disks handled by AWS |
+| the password `coursemate` in a file | a password RDS makes and keeps in **Secrets Manager** | no human sees it |
+| `qwen2.5:3b`, `nomic-embed-text` in Ollama | `gpt-oss-20b` and **Titan Text Embeddings V2** on **Bedrock** | a small Fargate task has no GPU |
+| "is it up?" = you look | ECS calls `/api/health` every 30 s; a budget alarm emails you | someone must watch |
+
+The answer model is a config change (`--llm openai` with `OPENAI_BASE_URL` pointing at Bedrock). Embeddings use
+`BedrockEmbedder` (`--embedder bedrock`, 512 numbers per vector, in its own database).
+
+### What it costs
+
+Prices for us-west-2, checked 2026-12-06; they change.
+
+| Piece | Per hour |
+|---|---|
+| Fargate 0.25 vCPU + 0.5 GB | $0.0123 |
+| RDS `db.t4g.micro` + 20 GB gp3 | $0.0192 |
+| 1 public IPv4 address | $0.0050 |
+| **total while it runs** | **about $0.037** |
+
+A 3-hour session is about $0.11; forgotten for a month, about $27. Bedrock costs about $0.0002 per answer. A NAT
+gateway or load balancer would each cost more than this whole table, so the task gets a public IP instead.
+
+### Try it on moto ($0, no AWS account)
+
+```bash
+# window 2
+MOTO_IAM_LOAD_MANAGED_POLICIES=true moto_server -p 4566
+# window 1, in infra/
+export AWS_ENDPOINT_URL=http://localhost:4566 AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-west-2
+export TF_VAR_my_ip_cidr=203.0.113.7/32
+terraform init && terraform plan -out=tfplan && terraform apply tfplan
+terraform destroy -auto-approve        # last command of every session
+```
+
+Moto records resources but doesn't run containers or databases, so this proves the recipe is complete, not that
+it works. Don't apply with `TF_VAR_budget_email` set on moto: it hangs.
+
+### Trying it on real AWS (optional)
+
+Order matters: a zero-spend budget in the console first, then `aws configure` and a Bedrock API key, then
+`terraform plan` with `terraform.tfvars` (your IP, your email), the three checks below, then apply, one question,
+and **`terraform destroy` last**. A budget alarm only emails you; only destroy stops the meter. The scripts that
+push the image, store the key and load the notes (`infra/deploy.sh`, `ingest.sh`) are not written yet.
+
+### Three checks
+
+1. **Release gate:** `eval-retrieval --min-recall 0.70` exits 1 if vector recall@3 drops below 0.70 (now 0.76), so
+   CI never builds the image. It uses the fake embedder, so it guards the retrieval code, not the real model.
+2. **Policy check:** `infra/check_plan.py` reads the plan and refuses Postgres open to an address range, anything
+   open to `0.0.0.0/0`, a public database, or no budget (or one above $10). The same answer every time, so it blocks.
+3. **Headless review:** `terraform show -no-color tfplan | claude -p --permission-mode plan "..."` can notice what
+   nobody wrote a rule for, and can also be wrong. It advises; I decide. Output goes to `evals/runs/`.
+
+### Known limitations
+
+- A public IP with no HTTPS and no load balancer: fine for a lab, not for production.
+- One task and one database in one zone, no backups.
+- A long-term Bedrock API key instead of a task role.
+- Terraform state is a local file (no remote state, no locking).
+- The review is manual: `claude -p` in CI would need a paid API key.
+- Moto can't run containers or databases, so only a real deploy shows the app works.
+- Claude writes the files; I run `terraform plan/apply/destroy` and `aws` myself (they are denied in `.claude/settings.json`).
+
 ## Design decisions
 
 - **RAG with two "I don't know" gates.** Before the model call, a retrieval threshold (`min_score`) refuses questions whose best chunk scores too low. After it, the reply must match a JSON schema and cite only sources that were actually retrieved. Anything unexpected fails closed to "I don't know".

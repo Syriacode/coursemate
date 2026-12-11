@@ -7,3 +7,11 @@ logs/
 .env
 notes/private/
 outbox/
+
+# Terraform (infra/); .terraform.lock.hcl stays tracked
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/terraform.tfvars
+infra/tfplan
+infra/plan.json

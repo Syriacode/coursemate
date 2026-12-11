@@ -1,8 +1,10 @@
 import hashlib
 import math
+import os
 import re
 from collections.abc import Sequence
 from typing import Protocol
+from urllib.parse import quote
 
 import httpx
 
@@ -65,6 +67,58 @@ class OllamaEmbedder:
 
     def embed_query(self, text: str) -> Vector:
         return self._embed([self.query_prefix + text])[0]
+
+
+class BedrockEmbedder:
+    """Titan Text Embeddings V2 on Amazon Bedrock. One text per request, and each one is billed."""
+
+    def __init__(
+        self,
+        model: str = "amazon.titan-embed-text-v2:0",
+        dim: int = 512,
+        region: str | None = None,
+        api_key: str | None = None,
+        timeout: float = 60.0,
+        http: httpx.Client | None = None,
+    ) -> None:
+        self.model = model
+        self.dim = dim
+        region = region or os.environ.get("AWS_REGION") or "us-west-2"
+        key = api_key or os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
+        if not key and http is None:
+            raise LLMError(
+                "AWS_BEARER_TOKEN_BEDROCK is not set, and Bedrock bills every request. "
+                "To embed locally for free, use --embedder ollama."
+            )
+        self._headers = {"Authorization": f"Bearer {key}"} if key else {}
+        self._http = http or httpx.Client(
+            base_url=f"https://bedrock-runtime.{region}.amazonaws.com", timeout=timeout
+        )
+
+    def _embed(self, text: str) -> Vector:
+        # safe="" also encodes ":" and "/", so the whole model id stays one path segment
+        path = f"/model/{quote(self.model, safe='')}/invoke"
+        body = {"inputText": text, "dimensions": self.dim, "normalize": True}
+        try:
+            response = self._http.post(path, json=body, headers=self._headers)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise LLMError(
+                f"bedrock embed failed: HTTP {exc.response.status_code}: {exc.response.text[:200]}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"bedrock embed failed: {exc}") from exc
+
+        vector = response.json()["embedding"]
+        if len(vector) != self.dim:
+            raise LLMError(f"{self.model} returned {len(vector)} dimensions, expected {self.dim}")
+        return vector
+
+    def embed_documents(self, texts: Sequence[str]) -> list[Vector]:
+        return [self._embed(text) for text in texts]
+
+    def embed_query(self, text: str) -> Vector:
+        return self._embed(text)
 
 
 class FakeEmbedder:
