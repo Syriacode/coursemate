@@ -1,9 +1,10 @@
 """The CourseMate agent as a LangGraph graph: the same loop as agent.py, with saved state.
 
     START -> model -> tools -> model -> ... -> END
+                +-> human -> tools          (when a call needs a yes)
 
 A checkpointer saves the state after every node, so a run can stop and continue later.
-There is no human node yet, so every send is refused.
+The human node pauses the run until someone answers.
 
 Needs the optional extra: pip install -e ".[graph]"
 """
@@ -16,7 +17,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import RetryPolicy, StateSnapshot
+from langgraph.types import Command, RetryPolicy, StateSnapshot, interrupt  # noqa: F401
 
 from coursemate.agent import (
     AGENT_SYSTEM,
@@ -26,7 +27,7 @@ from coursemate.agent import (
     run_tool,
     show_message,
 )
-from coursemate.agent_tools import TOOL_SCHEMAS
+from coursemate.agent_tools import NEEDS_APPROVAL, TOOL_SCHEMAS
 from coursemate.llm import LLMClient, LLMError, Message, ToolCall, assistant_message
 
 
@@ -51,6 +52,24 @@ def wanted_calls(state: State) -> list[ToolCall]:
     ]
 
 
+def human(state: State) -> dict[str, Any]:
+    """Pause once per call that needs a yes; remember which positions were approved."""
+    approved = []
+    for position, call in enumerate(wanted_calls(state)):
+        if call.name in NEEDS_APPROVAL:
+            # first run: stops here. After Command(resume=...): the node restarts from the top,
+            # and this line returns the answer instead of stopping.
+            answer = interrupt({"name": call.name, "arguments": call.arguments})
+            if answer is True:  # anything else is a no
+                approved.append(position)
+    return {"approved": approved}
+
+
+def fixed_answer(answer: bool) -> Approver:
+    """An approver for a question that was already answered."""
+    return lambda call: answer
+
+
 def build_graph(
     client: LLMClient,
     tools: dict[str, Callable[..., Any]],
@@ -72,14 +91,18 @@ def build_graph(
     def run_tools(state: State) -> dict[str, Any]:
         messages: list[Message] = []
         names = []
-        for call in wanted_calls(state):
+        for position, call in enumerate(wanted_calls(state)):
             names.append(call.name)
-            content = run_tool(call, tools, deny_all)
+            # run_tool still decides. A yes counts only for the position it was given to.
+            content = run_tool(call, tools, fixed_answer(position in state["approved"]))
             messages.append({"role": "tool", "tool_name": call.name, "content": content})
         return {"messages": messages, "tool_calls": names, "approved": []}
 
     def after_model(state: State) -> str:
-        return "tools" if wanted_calls(state) else END
+        calls = wanted_calls(state)
+        if not calls:
+            return END
+        return "human" if any(call.name in NEEDS_APPROVAL for call in calls) else "tools"
 
     def after_tools(state: State) -> str:
         # The step limit: this edge does the job of agent.py's `for` loop.
@@ -100,8 +123,10 @@ def build_graph(
     )
     # No retry policy: a tool may already have done its work before it failed.
     graph.add_node("tools", run_tools)
+    graph.add_node("human", human)
     graph.add_edge(START, "model")
-    graph.add_conditional_edges("model", after_model, ["tools", END])
+    graph.add_conditional_edges("model", after_model, ["human", "tools", END])
+    graph.add_edge("human", "tools")
     graph.add_conditional_edges("tools", after_tools, ["model", END])
     return graph.compile(checkpointer=checkpointer)
 
@@ -136,6 +161,8 @@ def advance(
         if not verbose:
             continue
         for node, update in chunk.items():
+            if node == "__interrupt__":  # the pause itself, not a node
+                continue
             print(f"node {node}")
             if isinstance(update, dict):
                 for message in update.get("messages", []):
@@ -173,7 +200,11 @@ def run_graph(
     max_steps: int = 6,
     retry_wait: float = 0.5,
 ) -> AgentResult:
-    """A drop-in for run_agent. `approve` is not used yet: every send is refused."""
+    """A drop-in for run_agent: each time the graph pauses, ask `approve` and continue."""
     graph = build_graph(client, tools, InMemorySaver(), max_steps=max_steps, retry_wait=retry_wait)
-    snapshot = advance(graph, start_state(task), thread("run", max_steps))
+    config = thread("run", max_steps)
+    snapshot = advance(graph, start_state(task), config)
+    while snapshot.interrupts:
+        answer = approve(ToolCall(**snapshot.interrupts[0].value))
+        snapshot = advance(graph, Command(resume=answer), config)
     return to_result(snapshot.values)
