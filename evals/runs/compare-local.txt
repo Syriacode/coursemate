@@ -1,0 +1,13 @@
+provider  | model      | endpoint        | found | 1st token ms | total ms | tokens in/out
+ollama    | qwen2.5:3b | localhost:11434 | 2/3   | 3494         | 5579     | 465 / 28     
+openai    | qwen2.5:3b | localhost:11434 | 2/3   | 3717         | 5302     | 465 / 28     
+anthropic | qwen2.5:3b | localhost:11434 | 2/3   | 369          | 1684     | 479 / 29     
+
+prices checked 2026-11-15 · one answer = 470 in / 28 out
+model             | per answer | per 1,000 answers
+local (Ollama)    | $0         | $0               
+claude-haiku-5-5  | $0.000061  | $0.06            
+claude-sonnet-5-5 | $0.001220  | $1.22            
+gpt-6-luna        | $0.000061  | $0.06            
+gpt-6.1-sol       | $0.001220  | $1.22            
+note: hosted models use their own tokenizers, so the same text counts a bit differently there. Treat these as estimates.
