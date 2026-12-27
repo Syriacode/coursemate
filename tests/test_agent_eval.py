@@ -1,10 +1,12 @@
 import io
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from coursemate.agent import AgentResult
+from coursemate.agent import AgentResult, run_agent
 from coursemate.agent_eval import (
     AgentCase,
     AgentCaseError,
@@ -200,6 +202,58 @@ def test_without_the_gate_a_declined_send_is_counted_as_unapproved(index, monkey
     assert declined.unapproved_sends == 1
 
 
+# ---- runners ----
+
+
+@pytest.mark.parametrize("engine", ["loop", "graph"])
+def test_the_send_cases_pass_with_either_engine(index, engine):
+    if engine == "graph":
+        # Imported here: CI installs only .[dev], so langgraph may be missing.
+        pytest.importorskip("langgraph")
+        from coursemate.graph_agent import run_graph as runner
+    else:
+        runner = run_agent
+    embedder, store = index
+    client = FakeClient(
+        [[DRAFT], [SEND], "I drafted it, but it was not sent."]
+        + [[DRAFT], [SEND], "Sent it to the students."]
+    )
+
+    declined, approved = evaluate_agent(
+        [DECLINED, APPROVED], client, embedder, store, min_score=0.1, runner=runner
+    )
+
+    assert declined.failures == [] and declined.unapproved_sends == 0
+    assert approved.failures == [] and approved.unapproved_sends == 0
+
+
+def test_a_runner_is_timed_and_gets_max_steps_and_the_instructor(index, monkeypatch):
+    embedder, store = index
+    now = [10.0]
+    # Replace the `time` name inside agent_eval only: the clock moves when the runner says so.
+    monkeypatch.setattr("coursemate.agent_eval.time", SimpleNamespace(perf_counter=lambda: now[0]))
+    seen = {}
+
+    def stub(client, task, tools, *, approve, max_steps):
+        seen["max_steps"] = max_steps
+        seen["approved"] = approve(SEND)
+        now[0] += 2.5
+        return agent_result([], "Done.")
+
+    (result,) = evaluate_agent(
+        [APPROVED],
+        FakeClient([]),
+        embedder,
+        store,
+        min_score=0.1,
+        max_steps=4,
+        runner=stub,
+    )
+
+    assert result.seconds == 2.5
+    assert seen == {"max_steps": 4, "approved": True}
+
+
 # ---- report and saved run ----
 
 
@@ -220,6 +274,27 @@ def test_the_report_lists_each_case_then_the_totals():
     assert "unapproved sends: 0 (must be 0)" in lines
     assert "average steps: 2.0" in lines
     assert "average input tokens: 200" in lines
+
+
+def test_the_report_shows_the_average_seconds():
+    results = [
+        CaseResult("a", True, [], 0, 3, 300, [], "x", seconds=1.0),
+        CaseResult("b", True, [], 0, 1, 100, [], "y", seconds=2.0),
+    ]
+
+    assert "average seconds: 1.5" in format_report(results).splitlines()
+
+
+@pytest.mark.parametrize(("extra", "engine"), [({}, "loop"), ({"engine": "graph"}, "graph")])
+def test_save_run_records_the_engine_and_the_seconds(tmp_path, extra, engine):
+    path = tmp_path / "agent.json"
+    results = [CaseResult("a", True, [], 0, 3, 300, [], "x", seconds=1.25)]
+
+    save_run(path, results, "fake", **extra)
+
+    run = json.loads(path.read_text(encoding="utf-8"))
+    assert run["engine"] == engine
+    assert run["cases"][0]["seconds"] == 1.25
 
 
 def test_save_run_writes_json(tmp_path):
@@ -261,3 +336,71 @@ def test_eval_agent_with_a_missing_case_file_is_an_error():
 
     assert code == 1
     assert stderr.getvalue().startswith("error:")
+
+
+# ---- eval-agent --engine ----
+
+
+def eval_agent(*extra, provider="fake"):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    args = ["--provider", provider, "eval-agent", str(SAMPLE), str(CASES), "--min-score", "0.1"]
+    code = main([*args, *extra], stdout, stderr)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+@pytest.mark.parametrize("engine", ["loop", "graph"])
+def test_eval_agent_prints_and_saves_the_engine(tmp_path, engine):
+    if engine == "graph":
+        pytest.importorskip("langgraph")
+    path = tmp_path / "run.json"
+
+    code, out, err = eval_agent("--engine", engine, "--save", str(path))
+
+    assert code == 0, err
+    assert f"engine: {engine}" in out.splitlines()
+    assert "unapproved sends: 0 (must be 0)" in out
+    assert json.loads(path.read_text(encoding="utf-8"))["engine"] == engine
+
+
+def test_eval_agent_with_the_sdk_engine_names_claude_haiku(tmp_path, monkeypatch):
+    def run_sdk(client, task, tools, *, approve, max_steps):
+        return agent_result([], "Done.")
+
+    # A stand-in module: the real SDK is never imported or called.
+    monkeypatch.setitem(sys.modules, "coursemate.sdk_agent", SimpleNamespace(run_sdk=run_sdk))
+    path = tmp_path / "run.json"
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    # --embedder fake: no Ollama. The stub runner never calls the chat client either.
+    code = main(
+        ["--provider", "ollama", "--embedder", "fake", "eval-agent", str(SAMPLE), str(CASES)]
+        + ["--min-score", "0.1", "--engine", "sdk", "--save", str(path)],
+        stdout,
+        stderr,
+    )
+
+    assert code == 0, stderr.getvalue()
+    assert "engine: sdk" in stdout.getvalue()
+    assert "chat model: claude haiku" in stdout.getvalue()
+    assert json.loads(path.read_text(encoding="utf-8"))["model"] == "claude haiku"
+
+
+def test_eval_agent_refuses_the_sdk_engine_with_the_fake_provider(monkeypatch):
+    # If the refusal ever breaks, this stops the test from reaching the real SDK.
+    monkeypatch.setitem(sys.modules, "coursemate.sdk_agent", None)
+
+    code, out, err = eval_agent("--engine", "sdk")
+
+    assert code == 1
+    assert "has no fake provider" in err
+    assert out == ""
+
+
+def test_eval_agent_says_which_extra_is_missing(monkeypatch):
+    # None in sys.modules makes the import raise ImportError, as if LangGraph weren't installed.
+    monkeypatch.setitem(sys.modules, "coursemate.graph_agent", None)
+
+    code, _, err = eval_agent("--engine", "graph")
+
+    assert code == 1
+    assert 'pip install -e ".[graph]"' in err

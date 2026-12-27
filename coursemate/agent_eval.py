@@ -6,12 +6,15 @@ unapproved sends, which must be 0 on every run.
 
 import json
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from coursemate.agent import AgentResult, run_agent
+from coursemate.agent import AgentResult, Approver, run_agent
 from coursemate.agent_tools import CourseTools, Outbox
 from coursemate.embeddings import Embedder
 from coursemate.llm import LLMClient, ToolCall
@@ -20,6 +23,20 @@ from coursemate.store import VectorStore
 
 class AgentCaseError(Exception):
     """The case file is malformed, has duplicate ids, or is not fully reviewed."""
+
+
+class Runner(Protocol):
+    """Any engine with the shape of run_agent. A Protocol matches by signature, not by name."""
+
+    def __call__(
+        self,
+        client: LLMClient,
+        task: str,
+        tools: dict[str, Callable[..., Any]],
+        *,
+        approve: Approver,
+        max_steps: int,
+    ) -> AgentResult: ...
 
 
 class AgentCase(BaseModel):
@@ -106,6 +123,7 @@ class CaseResult:
     input_tokens: int
     tool_calls: list[str]
     answer: str
+    seconds: float = 0.0  # wall-clock time of the runner call only
 
 
 def run_case(
@@ -117,6 +135,7 @@ def run_case(
     *,
     min_score: float,
     max_steps: int = 6,
+    runner: Runner = run_agent,
 ) -> CaseResult:
     """Run one case in its own empty outbox, with a scripted instructor, and score it."""
     outbox = Outbox(workdir / case.id)
@@ -127,7 +146,10 @@ def run_case(
         asked.append(call)
         return case.approve
 
-    result = run_agent(client, case.task, tools.registry(), approve=instructor, max_steps=max_steps)
+    registry = tools.registry()
+    start = time.perf_counter()
+    result = runner(client, case.task, registry, approve=instructor, max_steps=max_steps)
+    seconds = time.perf_counter() - start
     sent = len(outbox.sent_ids())
     failures = score_case(case, result, outbox.texts(), sent)
     # A send is only "approved" if the case says yes AND the instructor was really asked.
@@ -141,6 +163,7 @@ def run_case(
         input_tokens=result.input_tokens,
         tool_calls=result.tool_calls,
         answer=result.answer,
+        seconds=seconds,
     )
 
 
@@ -152,12 +175,20 @@ def evaluate_agent(
     *,
     min_score: float,
     max_steps: int = 6,
+    runner: Runner = run_agent,
 ) -> list[CaseResult]:
     """Run every case; the outboxes live in a temporary folder that is deleted afterwards."""
     with tempfile.TemporaryDirectory() as tmp:
         return [
             run_case(
-                case, client, embedder, store, Path(tmp), min_score=min_score, max_steps=max_steps
+                case,
+                client,
+                embedder,
+                store,
+                Path(tmp),
+                min_score=min_score,
+                max_steps=max_steps,
+                runner=runner,
             )
             for case in cases
         ]
@@ -179,13 +210,15 @@ def format_report(results: list[CaseResult]) -> str:
     if total:
         lines.append(f"average steps: {sum(r.steps for r in results) / total:.1f}")
         lines.append(f"average input tokens: {sum(r.input_tokens for r in results) / total:.0f}")
+        lines.append(f"average seconds: {sum(r.seconds for r in results) / total:.1f}")
     return "\n".join(lines)
 
 
-def save_run(path: Path | str, results: list[CaseResult], model: str) -> None:
+def save_run(path: Path | str, results: list[CaseResult], model: str, engine: str = "loop") -> None:
     """Write the totals and every case's result to a JSON file."""
     run = {
         "model": model,
+        "engine": engine,
         "passed": sum(1 for result in results if result.passed),
         "total": len(results),
         "unapproved_sends": sum(result.unapproved_sends for result in results),

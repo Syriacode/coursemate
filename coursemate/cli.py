@@ -11,7 +11,13 @@ from typing import Any, TextIO
 import uvicorn
 
 from coursemate.agent import Approver, run_agent
-from coursemate.agent_eval import AgentCaseError, evaluate_agent, format_report, load_cases
+from coursemate.agent_eval import (
+    AgentCaseError,
+    Runner,
+    evaluate_agent,
+    format_report,
+    load_cases,
+)
 from coursemate.agent_eval import save_run as save_agent_run
 from coursemate.agent_tools import CourseTools, Outbox
 from coursemate.api import create_app
@@ -166,6 +172,12 @@ def build_parser() -> argparse.ArgumentParser:
     eval_agent_parser.add_argument("cases", type=Path)
     eval_agent_parser.add_argument("--save", type=Path, metavar="PATH")
     eval_agent_parser.add_argument("--min-score", type=float, default=DEFAULT_MIN_SCORE)
+    eval_agent_parser.add_argument(
+        "--engine",
+        choices=["loop", "graph", "sdk"],
+        default="loop",
+        help="what runs the agent: agent.py, LangGraph or the Claude Agent SDK",
+    )
     return parser
 
 
@@ -509,6 +521,19 @@ def run_graph_command(
     return 0
 
 
+def load_runner(engine: str) -> Runner:
+    """The function that runs the agent. graph and sdk are optional extras, imported only here."""
+    if engine == "graph":
+        from coursemate.graph_agent import run_graph
+
+        return run_graph
+    if engine == "sdk":
+        from coursemate.sdk_agent import run_sdk
+
+        return run_sdk
+    return run_agent
+
+
 def run_eval_agent(
     args: argparse.Namespace,
     embedder: Embedder,
@@ -517,17 +542,34 @@ def run_eval_agent(
     stderr: TextIO,
 ) -> int:
     """Run every agent case in its own outbox against an in-memory index (no database)."""
+    if args.engine == "sdk" and args.provider == "fake":
+        print("error: --engine sdk calls the real Claude; it has no fake provider", file=stderr)
+        return 1
+    try:
+        runner = load_runner(args.engine)
+    except ImportError:
+        print(
+            f"error: --engine {args.engine} needs an optional extra: "
+            f'pip install -e ".[{args.engine}]"',
+            file=stderr,
+        )
+        return 1
+    # The SDK brings its own model; `client` then only serves make_quiz.
+    model = "claude haiku" if args.engine == "sdk" else client.model
     try:
         cases = load_cases(args.cases)
         store = build_index(args.notes, embedder)
-        results = evaluate_agent(cases, client, embedder, store, min_score=args.min_score)
+        results = evaluate_agent(
+            cases, client, embedder, store, min_score=args.min_score, runner=runner
+        )
         if args.save:
-            save_agent_run(args.save, results, client.model)
+            save_agent_run(args.save, results, model, engine=args.engine)
     except (AgentCaseError, LLMError, OSError) as err:
         print(f"error: {err}", file=stderr)
         return 1
 
-    print(f"chat model: {client.model}", file=stdout)
+    print(f"engine: {args.engine}", file=stdout)
+    print(f"chat model: {model}", file=stdout)
     print(format_report(results), file=stdout)
     if args.save:
         print(f"saved run to {args.save}", file=stdout)
