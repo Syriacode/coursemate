@@ -151,6 +151,13 @@ def build_parser() -> argparse.ArgumentParser:
     agent_parser.add_argument("--outbox", type=Path, default=Path("outbox"))
     agent_parser.add_argument("--max-steps", type=int, default=6)
     agent_parser.add_argument("--min-score", type=float, default=DEFAULT_MIN_SCORE)
+    graph_parser = subcommands.add_parser("graph", help="the agent on LangGraph: pause and resume")
+    graph_parser.add_argument("task", nargs="?", help="what to do (leave out with --resume)")
+    graph_parser.add_argument("--thread", required=True, metavar="ID", help="the run's name")
+    graph_parser.add_argument("--resume", action="store_true", help="continue a saved run")
+    graph_parser.add_argument("--outbox", type=Path, default=Path("outbox"))
+    graph_parser.add_argument("--max-steps", type=int, default=6)
+    graph_parser.add_argument("--min-score", type=float, default=DEFAULT_MIN_SCORE)
     approve_parser = subcommands.add_parser("approve")
     approve_parser.add_argument("draft_id", type=int)
     approve_parser.add_argument("--outbox", type=Path, default=Path("outbox"))
@@ -421,6 +428,87 @@ def run_agent_command(
     return 0
 
 
+def run_graph_command(
+    args: argparse.Namespace,
+    embedder: Embedder,
+    client: LLMClient,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    """Start or resume a saved run. When a send needs a yes, save the run and exit."""
+    if args.resume == (args.task is not None):
+        print("error: give a task to start a thread, or --resume to continue one", file=stderr)
+        return 1
+    try:
+        # imported here: LangGraph is an optional extra, and the other commands work without it
+        from langgraph.checkpoint.sqlite import SqliteSaver
+        from langgraph.types import Command
+
+        from coursemate.graph_agent import (
+            DemoClient,
+            advance,
+            build_graph,
+            start_state,
+            thread,
+            to_result,
+        )
+    except ImportError:
+        print('error: the graph command needs LangGraph: pip install -e ".[graph]"', file=stderr)
+        return 1
+    if args.provider == "fake":
+        client = DemoClient()
+
+    try:
+        store = PgVectorStore(args.db_url, table=args.table)
+        try:
+            store.prepare(embedder.model, embedder.dim)
+            outbox = Outbox(args.outbox)
+            tools = CourseTools(embedder, store, client, outbox, min_score=args.min_score)
+            database = str(outbox.root / "threads.sqlite")
+            with SqliteSaver.from_conn_string(database) as saver:
+                graph = build_graph(client, tools.registry(), saver, max_steps=args.max_steps)
+                config = thread(args.thread, args.max_steps)
+                snapshot = graph.get_state(config)
+                if not args.resume:
+                    if snapshot.values:
+                        print(
+                            f"error: thread {args.thread!r} already exists; "
+                            "use --resume or another name",
+                            file=stderr,
+                        )
+                        return 1
+                    given: Any = start_state(args.task)
+                elif snapshot.interrupts:
+                    # the draft is read from the outbox now: you approve what will be sent
+                    call = ToolCall(**snapshot.interrupts[0].value)
+                    given = Command(resume=ask_instructor(outbox, stdout)(call))
+                elif snapshot.next:
+                    given = None  # stopped on an error: run the unfinished node again
+                else:
+                    print(f"error: nothing to resume in thread {args.thread!r}", file=stderr)
+                    return 1
+                with contextlib.redirect_stdout(stdout):
+                    snapshot = advance(graph, given, config, verbose=True)
+        finally:
+            store.close()
+    except (StoreError, LLMError) as err:
+        print(f"error: {err}", file=stderr)
+        return 1
+
+    if snapshot.interrupts:
+        print(
+            "PAUSED: the agent wants to send an announcement. Nothing was sent. "
+            f"To answer: graph --thread {args.thread} --resume (with the same other options)",
+            file=stdout,
+        )
+        return 0
+    result = to_result(snapshot.values)
+    print(f"\n{result.answer}", file=stdout)
+    print(f"\n(stopped: {result.stopped}, {result.steps} steps)", file=stderr)
+    print(f"(outbox: drafts {outbox.draft_ids()}, sent {outbox.sent_ids()})", file=stderr)
+    return 0
+
+
 def run_eval_agent(
     args: argparse.Namespace,
     embedder: Embedder,
@@ -509,6 +597,8 @@ def main(argv: list[str], stdout: TextIO, stderr: TextIO) -> int:
         return run_serve(args, embedder, stderr)
     if args.command == "agent":
         return run_agent_command(args, embedder, client, stdout, stderr)
+    if args.command == "graph":
+        return run_graph_command(args, embedder, client, stdout, stderr)
     if args.command == "eval-agent":
         return run_eval_agent(args, embedder, client, stdout, stderr)
 

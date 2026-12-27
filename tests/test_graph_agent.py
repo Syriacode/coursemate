@@ -5,6 +5,7 @@ import pytest
 pytest.importorskip("langgraph")  # an optional extra: CI does not install it yet
 
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
+from langgraph.checkpoint.sqlite import SqliteSaver  # noqa: E402
 from langgraph.types import Command  # noqa: E402
 
 from coursemate import graph_agent  # noqa: E402
@@ -12,6 +13,7 @@ from coursemate.agent import run_agent  # noqa: E402
 from coursemate.agent_tools import CourseTools, Outbox  # noqa: E402
 from coursemate.embeddings import FakeEmbedder  # noqa: E402
 from coursemate.graph_agent import (  # noqa: E402
+    DemoClient,
     advance,
     build_graph,
     run_graph,
@@ -31,6 +33,7 @@ from tests.test_agent import (  # noqa: E402
     approver,
     paper_trace,
 )
+from tests.test_cli import cli_table, fake_args, run  # noqa: E402, F401
 
 SEND_2 = ToolCall("send_announcement", {"draft_id": 2})
 
@@ -228,3 +231,84 @@ def test_without_the_road_to_human_run_tool_still_refuses(new_course, monkeypatc
     assert seen == []
     assert result.messages[7]["content"].startswith("error: not approved")
     assert course.outbox.sent_ids() == []
+
+
+# ---- two programs, one SQLite file ----
+
+
+@pytest.mark.parametrize(("answer", "sent"), [(True, [1]), (False, [])])
+def test_a_second_graph_resumes_from_the_file(new_course, tmp_path, answer, sent):
+    database = str(tmp_path / "threads.sqlite")
+    config = thread("d1", 6)
+
+    first = new_course("outbox")
+    with SqliteSaver.from_conn_string(database) as saver:
+        graph = build_graph(DemoClient(), first.registry(), saver)
+        assert advance(graph, start_state(TASK), config).next == ("human",)
+    assert first.outbox.sent_ids() == []
+
+    second = new_course("outbox")  # the same folder, as a new program would see it
+    with SqliteSaver.from_conn_string(database) as saver:
+        graph = build_graph(DemoClient(), second.registry(), saver)
+        result = to_result(advance(graph, Command(resume=answer), config).values)
+
+    assert result.tool_calls == ["search_notes", "draft_announcement", "send_announcement"]
+    assert result.answer == f"The Lab 4 reminder was {'sent' if answer else 'not sent'}."
+    assert second.outbox.sent_ids() == sent
+    assert len(second.outbox.draft_ids() + second.outbox.sent_ids()) == 1  # no second draft
+
+
+# ---- the graph command ----
+
+
+@pytest.fixture
+def graph_cli(cli_table, tmp_path):  # noqa: F811
+    """Run `graph` against a freshly ingested table and an outbox in tmp_path."""
+    assert run(*fake_args(cli_table), "ingest", str(SAMPLE))[0] == 0
+    outbox = tmp_path / "outbox"
+
+    def call(*args):
+        options = ["--outbox", str(outbox), "--min-score", "0.1"]
+        return run(*fake_args(cli_table), "graph", *args, "--thread", "d1", *options)
+
+    return call, Outbox(outbox)
+
+
+def test_the_command_pauses_then_resumes_once(graph_cli, monkeypatch):
+    call, outbox = graph_cli
+
+    code, out, _ = call(TASK)
+    assert code == 0
+    assert "\nPAUSED:" in out and "Nothing was sent" in out
+
+    code, _, err = call(TASK)
+    assert code == 1 and "already exists" in err
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    code, out, _ = call("--resume")
+    assert code == 0
+    assert "Lab 4 is due Friday of week 5." in out  # the draft was shown
+    assert "node search_notes" not in out and "[tool → search_notes]" not in out
+    assert "The Lab 4 reminder was sent." in out
+    assert outbox.sent_ids() == [1]
+
+    code, _, err = call("--resume")
+    assert code == 1 and "nothing to resume in thread 'd1'" in err
+
+
+def test_the_command_continues_after_a_model_error(graph_cli, monkeypatch):
+    call, outbox = graph_cli
+    with monkeypatch.context() as broken:
+
+        def down(self, messages, **options):
+            raise LLMError("ollama request failed")
+
+        broken.setattr(DemoClient, "chat", down)
+        code, _, err = call(TASK)
+    assert code == 1 and "ollama request failed" in err
+
+    code, out, _ = call("--resume")
+
+    assert code == 0 and "\nPAUSED:" in out
+    assert outbox.draft_ids() == [1]
+    assert outbox.sent_ids() == []

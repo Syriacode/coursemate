@@ -9,8 +9,9 @@ The human node pauses the run until someone answers.
 Needs the optional extra: pip install -e ".[graph]"
 """
 
+import json
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -28,7 +29,14 @@ from coursemate.agent import (
     show_message,
 )
 from coursemate.agent_tools import NEEDS_APPROVAL, TOOL_SCHEMAS
-from coursemate.llm import LLMClient, LLMError, Message, ToolCall, assistant_message
+from coursemate.llm import (
+    LLMClient,
+    LLMError,
+    LLMResponse,
+    Message,
+    ToolCall,
+    assistant_message,
+)
 
 
 class State(TypedDict):
@@ -208,3 +216,50 @@ def run_graph(
         answer = approve(ToolCall(**snapshot.interrupts[0].value))
         snapshot = advance(graph, Command(resume=answer), config)
     return to_result(snapshot.values)
+
+
+def _field(content: str, key: str) -> Any:
+    """One value from a tool result, or None if the result is an error text."""
+    try:
+        return json.loads(content).get(key)
+    except json.JSONDecodeError:
+        return None
+
+
+class DemoClient:
+    """A scripted model for --provider fake: search, draft, send, answer.
+
+    It remembers nothing. It picks its step by counting the assistant messages it is given,
+    so a new program that resumes a saved run continues at the right step.
+    """
+
+    model = "demo"
+
+    def chat(
+        self,
+        messages: Sequence[Message],
+        *,
+        schema: dict[str, Any] | None = None,
+        temperature: float = 0.0,
+        tools: Sequence[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        turn = sum(message["role"] == "assistant" for message in messages)
+        last = messages[-1]["content"]
+        text = ""
+        calls: list[ToolCall] = []
+        if turn == 0:
+            calls = [ToolCall("search_notes", {"query": "Lab 4 due date"})]
+        elif turn == 1:
+            draft = {"title": "Lab 4", "body": "Lab 4 is due Friday of week 5."}
+            calls = [ToolCall("draft_announcement", draft)]
+        elif turn == 2:
+            draft_id = _field(last, "draft_id")
+            if draft_id is None:
+                text = "I could not draft the reminder, so nothing was sent."
+            else:
+                calls = [ToolCall("send_announcement", {"draft_id": draft_id})]
+        elif _field(last, "status") == "sent":
+            text = "The Lab 4 reminder was sent."
+        else:
+            text = "The Lab 4 reminder was not sent."
+        return LLMResponse(text, self.model, 0, 0, 0.0, calls)
