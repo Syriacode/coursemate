@@ -37,7 +37,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,graph]"
 
       - name: Lint
         run: ruff check .
@@ -61,6 +61,15 @@ jobs:
 
       - name: Smoke test the agent eval (fake model)
         run: python -m coursemate --provider fake eval-agent notes/sample evals/agent_cases.jsonl --min-score 0.1
+
+      - name: Smoke test pause and resume on LangGraph (scripted model, two programs)
+        run: |
+          run="python -m coursemate --provider fake graph --thread ci --outbox ci-outbox --min-score 0.1"
+          $run "Write a Lab 4 reminder and send it." | tee first.txt
+          grep -q PAUSED first.txt
+          test -z "$(ls ci-outbox/sent)"
+          echo y | $run --resume
+          test -f ci-outbox/sent/001.md
 
       - name: Smoke test the MCP server (raw JSON-RPC over stdio, fake model)
         run: python -m coursemate.mcp_raw

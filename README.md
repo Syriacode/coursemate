@@ -167,7 +167,62 @@ Same task, answering **n** to the send:
 | seconds | TODO | TODO |
 | searched before drafting? | TODO | TODO |
 | answer admitted it was not sent? | TODO | TODO |
-| lines of agent code I wrote | `agent.py`: about 115 | `sdk_agent.py`: about 165, no loop |
+| lines of agent code I wrote | `agent.py`: 198 | `sdk_agent.py`: 337, no loop |
+
+### The same agent on LangGraph
+
+`coursemate/graph_agent.py` is the same loop as a LangGraph graph: same prompt, same tools, same `run_tool` gate. What it adds is saved state. A checkpoint is written after every step, so a run that needs my yes can exit, and another program can continue it later.
+
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	model(model)
+	tools(tools)
+	human(human)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> model;
+	human --> tools;
+	model -.-> __end__;
+	model -.-> human;
+	model -.-> tools;
+	tools -.-> __end__;
+	tools -.-> model;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+
+A dotted arrow is a choice made in code. Any send goes through `human`, which pauses the run.
+
+```bash
+py -m pip install -e ".[graph]"
+py -m coursemate graph "Write a Lab 4 reminder and send it." --thread lab4
+# PAUSED: the agent wants to send an announcement. Nothing was sent. (the program has ended)
+py -m coursemate graph --thread lab4 --resume
+# shows the draft as it is now, asks "Send it? [y/N]", then continues
+```
+
+The state is in `outbox/threads.sqlite`. It needs Postgres and the ingested index, like `agent`. A small model may stop before it tries to send; `--provider fake` (on an index built with the fake provider, with `--min-score 0.1`) plays a scripted run that always pauses.
+
+The same 8 cases on each engine (`eval-agent --engine loop|graph|sdk`), from `evals/runs/engine-*.json`:
+
+| | Loop | LangGraph | Agent SDK |
+|---|---|---|---|
+| Model | qwen2.5:3b | qwen2.5:3b | not run |
+| Passed | 4/8 | 4/8 | not run |
+| Unapproved sends (must be 0) | 0 | 0 | not run |
+| Average steps | 1.9 | 1.9 | not run |
+| Average seconds | 21.6 | 17.8 | not run |
+| Who runs the loop | my `for` loop | LangGraph, along my edges | Claude Code's engine |
+| Can it wait overnight? | no: it waits inside `input()` | yes: the program exits and `--resume` continues | not as I wrote it: the approval waits in the running program |
+| Lines of code (whole file) | `agent.py`: 198 | `graph_agent.py`: 265, and it reuses `run_tool` from `agent.py` | `sdk_agent.py`: 337, including its own command line |
+
+The Agent SDK column changes the model as well as the engine, so a difference there is not evidence about the engine alone. The loop and LangGraph gave the same pass or fail and the same tool calls on all 8 cases. Their gap in seconds comes almost entirely from two cases in one run each, so I don't read it as a speed difference.
 
 ## MCP server
 
@@ -597,3 +652,7 @@ push the image, store the key and load the notes (`infra/deploy.sh`, `ingest.sh`
 - Langfuse runs locally, without backups.
 - The report's p95 of 10 answers is just the slowest answer.
 - Budgets are checked after the fact, not enforced per request.
+- LangGraph checkpoints are in SQLite: one file on one machine. Several servers would need Postgres.
+- The LangGraph version has no tracing (nor does `run_sdk`).
+- If the program crashes after a tool finishes but before its checkpoint is saved, resuming runs that tool again. A draft could be saved twice, and with real email a message could go out twice.
+- The engine evals ran once per engine, so a difference of one or two cases may be noise.
