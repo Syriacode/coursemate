@@ -1,8 +1,174 @@
 :root {
   font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.45;
   color-scheme: light dark;
 }
 
 body {
   margin: 0;
+}
+
+/* exactly as tall as the window, so the columns scroll, not the page */
+#root {
+  height: 100dvh;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+textarea {
+  font: inherit;
+}
+
+h1 {
+  font-size: 1.25rem;
+}
+
+h2 {
+  font-size: 1rem;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr) 20rem;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.conversations,
+.sources {
+  overflow-y: auto;
+  padding: 0 1rem;
+  overflow-wrap: anywhere;
+}
+
+.conversations {
+  border-right: 1px solid GrayText;
+}
+
+.sources {
+  border-left: 1px solid GrayText;
+}
+
+.conversations ul,
+.sources ol {
+  list-style: none;
+  padding: 0;
+}
+
+.conversation {
+  width: 100%;
+  margin-bottom: 0.25rem;
+  text-align: left;
+}
+
+.conversation[aria-current] {
+  font-weight: bold;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* the list of answers: it scrolls inside its box, so the question box stays put */
+.turns {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 1rem;
+}
+
+.question,
+.answer,
+.sources p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.question {
+  font-weight: bold;
+}
+
+/* not checked yet */
+.streaming .answer {
+  color: GrayText;
+}
+
+/* "I don't know" looks different on purpose */
+.unknown .answer {
+  color: GrayText;
+  font-style: italic;
+}
+
+.error {
+  color: crimson;
+  padding: 0 1rem;
+}
+
+.turn .error {
+  padding: 0;
+}
+
+.cite {
+  border: none;
+  background: none;
+  padding: 0 0.2rem;
+  color: LinkText;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sources li {
+  border: 2px solid transparent;
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+}
+
+.sources li[aria-current] {
+  border-color: LinkText;
+  background: color-mix(in srgb, LinkText 12%, transparent);
+}
+
+.heading,
+.hint {
+  color: GrayText;
+  font-size: 0.875rem;
+}
+
+.composer {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+
+.composer textarea {
+  flex: 1;
+  resize: none;
+}
+
+@media (max-width: 800px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: fit-content(25%) minmax(0, 1fr) fit-content(25%);
+  }
+
+  .conversations {
+    border-right: none;
+    border-bottom: 1px solid GrayText;
+  }
+
+  .sources {
+    border-left: none;
+    border-top: 1px solid GrayText;
+  }
+
+  .conversations h1 {
+    margin: 0.5rem 0;
+  }
 }

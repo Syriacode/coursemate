@@ -28,4 +28,7 @@ export type Action =
   | { type: 'token'; text: string }
   | { type: 'done'; found: boolean; answer: string; sources: Source[] }
   | { type: 'error'; message: string }
-  | { type: 'opened'; sessionId: string; turns: Turn[] }
+  | { type: 'opened'; sessionId: string | null; turns: Turn[] } // null: a new conversation
+
+/** One line of the conversation list, as GET /api/sessions sends it. */
+export type Conversation = { session_id: string; title: string }

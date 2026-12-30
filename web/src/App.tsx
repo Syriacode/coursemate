@@ -1,3 +1,5 @@
+import Chat from './components/Chat.tsx'
+
 export default function App() {
-  return <h1>CourseMate</h1>
+  return <Chat />
 }

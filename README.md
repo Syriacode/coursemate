@@ -59,6 +59,8 @@ py -m pytest -m live -v
 Serve the chat page (it needs Postgres and the ingested index), then open http://localhost:8000:
 
 ```bash
+npm --prefix web ci          # once
+npm --prefix web run build   # builds the page into coursemate/static/
 py -m coursemate serve
 ```
 

@@ -21,3 +21,5 @@ web/node_modules/
 web/dist/
 web/test-results/
 web/playwright-report/
+# built from web/ by npm run build
+coursemate/static/

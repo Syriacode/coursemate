@@ -38,7 +38,7 @@ graph = [
 packages = ["coursemate"]
 
 [tool.setuptools.package-data]
-coursemate = ["static/*"]
+coursemate = ["static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
