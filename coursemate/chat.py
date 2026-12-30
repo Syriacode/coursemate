@@ -3,6 +3,7 @@ import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from typing import Any
 
 from opentelemetry.trace import Span
 
@@ -36,6 +37,8 @@ CHAT_SYSTEM_PROMPT = "\n".join(
 class Turn:
     question: str
     answer: str
+    # kept so the page can show them again; build_chat_messages() never sends them to the model
+    sources: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

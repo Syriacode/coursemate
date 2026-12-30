@@ -31,6 +31,13 @@ def no_tracing_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_login_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide a loaded .env from every test: login is only on where a test turns it on."""
+    for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "COURSEMATE_ALLOWED_USERS"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def spans() -> Iterator[InMemorySpanExporter]:
     """Collect finished spans in memory instead of sending them anywhere."""

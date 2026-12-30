@@ -15,3 +15,11 @@ infra/*.tfstate.*
 infra/terraform.tfvars
 infra/tfplan
 infra/plan.json
+
+# Web app (web/); package-lock.json stays tracked
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+# built from web/ by npm run build
+coursemate/static/

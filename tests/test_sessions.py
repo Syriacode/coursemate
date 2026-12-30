@@ -77,3 +77,13 @@ def test_when_full_the_oldest_session_is_dropped():
     assert store.exists(second) and store.exists(third)
     with pytest.raises(UnknownSession):
         store.history(first)
+
+
+def test_the_title_survives_when_the_first_turn_is_dropped():
+    store = SessionStore(max_turns=2)
+    session = store.create()
+    assert store.conversations() == []
+    for n in (1, 2, 3):
+        store.add(session, turn(n))
+
+    assert store.conversations() == [{"session_id": session, "title": "question 1"}]

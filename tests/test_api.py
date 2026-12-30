@@ -36,7 +36,7 @@ def make_client(tmp_path):
 
     def make(replies):
         fake = FakeStreamer(replies)
-        app = create_app(embedder, store, fake, k=2, min_score=0.1)
+        app = create_app(embedder, store, fake, k=2, min_score=0.1, static_dir=tmp_path / "static")
         return TestClient(app), fake
 
     return make
@@ -94,8 +94,12 @@ def test_a_second_question_in_the_same_session_sees_the_history(make_client):
     assert fake.calls[1][1]["content"] == QUESTION
     turns = client.get(f"/api/sessions/{session_id}").json()
     assert turns == [
-        {"question": QUESTION, "answer": GOOD},
-        {"question": "And after three days?", "answer": GOOD},
+        {"question": QUESTION, "answer": GOOD, "sources": first[-1][1]["sources"]},
+        {
+            "question": "And after three days?",
+            "answer": GOOD,
+            "sources": parse_sse(second.text)[-1][1]["sources"],
+        },
     ]
 
 
@@ -142,22 +146,65 @@ def test_unknown_session_is_404(make_client):
     assert fake.calls == []
 
 
-def test_health_sessions_and_the_placeholder_page(make_client):
+def test_health_and_sessions(make_client):
     client, _ = make_client([])
 
     assert client.get("/api/health").json() == {"status": "ok", "provider": "fake", "model": "fake"}
     session_id = client.post("/api/sessions").json()["session_id"]
     assert client.get(f"/api/sessions/{session_id}").json() == []
+
+
+def test_sources_carry_their_text_and_the_model_never_gets_them_back(make_client):
+    client, fake = make_client([GOOD, GOOD])
+    first = parse_sse(client.post("/api/chat", json={"question": QUESTION}).text)
+    source = first[-1][1]["sources"][0]
+    assert "Projects lose 10% per day late" in source["text"]
+
+    session_id = first[0][1]["session_id"]
+    client.post("/api/chat", json={"question": "And after?", "session_id": session_id})
+
+    earlier = fake.calls[1][1:-1]  # the history, without the system prompt and the new question
+    assert earlier == [
+        {"role": "user", "content": QUESTION},
+        {"role": "assistant", "content": GOOD},
+    ]
+
+
+def test_conversations_are_listed_newest_first_once_they_have_an_answer(make_client):
+    client, _ = make_client([GOOD, GOOD, LLMError("boom")])
+    long_question = QUESTION + " Please explain it for every project and every lab."
+
+    ids = []
+    for question in (QUESTION, long_question, QUESTION):  # the third one fails
+        events = parse_sse(client.post("/api/chat", json={"question": question}).text)
+        ids.append(events[0][1]["session_id"])
+    client.post("/api/sessions")  # empty
+
+    assert client.get("/api/sessions").json() == [
+        {"session_id": ids[1], "title": long_question[:60]},
+        {"session_id": ids[0], "title": QUESTION},
+    ]
+
+
+def test_the_built_page_and_its_assets_are_served(make_client, tmp_path):
+    client, _ = make_client([])
+    assets = tmp_path / "static" / "assets"
+    assets.mkdir(parents=True)
+    (tmp_path / "static" / "index.html").write_text("<title>CourseMate</title>", encoding="utf-8")
+    (assets / "index-abc.js").write_text("console.log(1)", encoding="utf-8")
+
     page = client.get("/")
+
     assert page.status_code == 200
+    assert page.headers["cache-control"] == "no-cache"
     assert "<title>CourseMate</title>" in page.text
+    assert client.get("/assets/index-abc.js").text == "console.log(1)"
 
 
-def test_chat_page_talks_to_the_api_and_never_uses_inner_html(make_client):
+def test_without_a_build_the_page_says_how_to_make_one(make_client):
     client, _ = make_client([])
 
-    page = client.get("/").text
+    page = client.get("/")
 
-    assert "/api/chat" in page and "getReader" in page
-    # model output and notes are untrusted text: the page may only use textContent
-    assert "innerHTML" not in page
+    assert page.status_code == 503
+    assert "npm run build" in page.json()["detail"]

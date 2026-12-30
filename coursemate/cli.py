@@ -21,6 +21,7 @@ from coursemate.agent_eval import (
 from coursemate.agent_eval import save_run as save_agent_run
 from coursemate.agent_tools import CourseTools, Outbox
 from coursemate.api import create_app
+from coursemate.auth import login_from_env
 from coursemate.cache import CachedStreamer, ResponseCache
 from coursemate.chat import Final, stream_answer
 from coursemate.compare import average_tokens, compare, format_costs, format_runs
@@ -594,6 +595,11 @@ def _serve(args: argparse.Namespace, embedder: Embedder, stderr: TextIO) -> int:
         return 1
     if args.cache_ttl > 0:
         llm = CachedStreamer(llm, ResponseCache(ttl_s=args.cache_ttl))
+    try:
+        login = login_from_env()
+    except ValueError as err:
+        print(f"error: {err}", file=stderr)
+        return 1
 
     try:
         store = PgVectorStore(args.db_url, table=args.table)
@@ -601,8 +607,15 @@ def _serve(args: argparse.Namespace, embedder: Embedder, stderr: TextIO) -> int:
             # a wrong embedding model fails here, with the usual message
             store.prepare(embedder.model, embedder.dim)
             app = create_app(
-                embedder, store, llm, k=args.k, min_score=args.min_score, mode=args.mode
+                embedder,
+                store,
+                llm,
+                k=args.k,
+                min_score=args.min_score,
+                mode=args.mode,
+                login=login,
             )
+            print(f"login: {'GitHub' if login else 'off'}", file=stderr)
             uvicorn.run(app, host=args.host, port=args.port)
         finally:
             store.close()
