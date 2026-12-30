@@ -168,7 +168,7 @@ async def test_closing_the_api_stream_ends_every_started_span(index, spans):
     embedder, store = index
     app = create_app(embedder, store, FakeStreamer([GOOD]), k=2, min_score=0.1)
     [chat_route] = [r for r in app.routes if getattr(r, "path", "") == "/api/chat"]
-    body = (await chat_route.endpoint(ChatRequest(question=QUESTION))).body_iterator
+    body = (await chat_route.endpoint(ChatRequest(question=QUESTION), user="local")).body_iterator
     assert (await anext(body)).startswith("event: session")
     assert (await anext(body)).startswith("event: token")
 
