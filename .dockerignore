@@ -16,3 +16,6 @@ notes/attacks
 infra
 tests
 evals
+web/node_modules
+web/e2e
+coursemate/static

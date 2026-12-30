@@ -64,9 +64,9 @@ npm --prefix web run build   # builds the page into coursemate/static/
 py -m coursemate serve
 ```
 
-The page shows the answer as it is written, then the sources and a timing line. Its header shows which provider and model answer. `--llm {ollama,openai,anthropic,fake}` picks the API format; by default it follows `--provider`.
+The page shows the answer as it is written (grey until it is checked), the cited notes in a side panel and your conversations; see [Web app](#web-app). `--llm {ollama,openai,anthropic,fake}` picks the API format; by default it follows `--provider`.
 
-The same app on the Anthropic API format, still answered by the local model (the header then reads `anthropic · qwen2.5:3b`):
+The same app on the Anthropic API format, still answered by the local model:
 
 ```bash
 ANTHROPIC_BASE_URL=http://localhost:11434 py -m coursemate serve --llm anthropic
@@ -106,8 +106,72 @@ py -m coursemate --chat-model claude-haiku-5-5 serve --llm anthropic
 
 - `--chat-model` must be a hosted model name. The default, `qwen2.5:3b`, would be rejected by a hosted API. The base URLs default to the hosted ones, so leaving them out also points at the real APIs.
 - **A hosted URL without a key is refused.** `serve` and `compare` stop at start-up with a message that the URL is a hosted API that costs money for every token, and how to point at Ollama instead. This happens before any request is sent, so a missing key can't spend anything.
-- A hosted run costs money. The page shows the cost of each answer from the price table.
+- A hosted run costs money. Each answer's `done` event carries its cost from the price table (the page doesn't show it).
 - Only the answers move. Embeddings still run on local Ollama, but the question and the retrieved note excerpts are sent to the provider, so don't point a hosted provider at private notes.
+
+## Web app
+
+React + TypeScript in `web/`, built into `coursemate/static/` and served by the Python server. Building it needs
+Node 22.22.2 or newer (or 24.15 or newer); running it needs no Node.
+
+### Develop
+
+```bash
+npm --prefix web ci          # once
+py -m tests.demo_server      # window 1: fake model, no Postgres or Ollama
+npm --prefix web run dev     # window 2, then open http://localhost:5173
+```
+
+Vite passes `/api` and `/auth` on to port 8000, so `py -m coursemate serve` works in window 1 too.
+
+### Test and build
+
+```bash
+npm --prefix web test
+npm --prefix web run lint
+npm --prefix web run build
+cd web && npx playwright install chromium && cd ..   # once
+npm --prefix web run e2e     # one real-browser test of the built page; activate the venv first
+```
+
+### Log in with GitHub
+
+Without these variables there is no login and everybody is the user `local` (`serve` prints `login: off`).
+
+1. On GitHub: Settings, Developer settings, OAuth apps, New OAuth app. Homepage `http://localhost:8000`, callback
+   `http://localhost:8000/auth/callback`.
+2. Add to `.env` (git-ignored):
+
+   | Variable | What it is |
+   |---|---|
+   | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | from the OAuth app |
+   | `COURSEMATE_ALLOWED_USERS` | GitHub usernames who may come in, separated by commas |
+   | `COURSEMATE_SESSION_SECRET` | signs the cookie; without it a restart logs everyone out |
+   | `COURSEMATE_BASE_URL` | only if the address isn't `http://localhost:8000` |
+
+3. `set -a; source .env; set +a`, then `py -m coursemate serve` (it prints `login: GitHub`). Open `localhost`, not
+   `127.0.0.1`: the cookie belongs to one name.
+
+To try it without GitHub, `py -m tests.demo_server --login` logs you in as `ada` with a fake one.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant S as CourseMate
+    participant G as GitHub
+    B->>S: GET /auth/login
+    S->>B: cookie (state, PKCE verifier) and redirect with state and hash
+    B->>G: authorize (you log in on GitHub's page)
+    G->>B: redirect with code and state
+    B->>S: GET /auth/callback?code&state
+    Note over S: is it the state in the cookie?
+    S->>G: code + client secret + verifier
+    G->>S: access token
+    S->>G: who is this? (token)
+    G->>S: username
+    Note over S: is the username on the list? The token is thrown away
+    S->>B: signed cookie (user) and redirect to /
+```
 
 ## Agent
 
@@ -337,7 +401,7 @@ One answer is a `chat` span with the children `retrieve`, `llm` and `check`. A q
 
 ### The response cache
 
-`serve` keeps finished replies in memory and answers an identical request from there: no model call and 0 tokens. The page's timing line then ends with `cached (no model call)`. A reply is reused for 3600 seconds by default, and at most 1000 are kept (the one used longest ago is dropped first).
+`serve` keeps finished replies in memory and answers an identical request from there: no model call and 0 tokens. The `done` event then has `cached: true`. A reply is reused for 3600 seconds by default, and at most 1000 are kept (the one used longest ago is dropped first).
 
 ```bash
 py -m coursemate serve --cache-ttl 600   # reuse a reply for 10 minutes
@@ -613,6 +677,17 @@ push the image, store the key and load the notes (`infra/deploy.sh`, `ingest.sh`
 - **A batch exporter,** so answers never wait for the network.
 - **The cache is keyed on exactly what the model receives,** so new notes or a new prompt change the key and can't return a stale answer.
 - **A JSONL span log,** so the report and the budgets run anywhere, including CI.
+- **The page is a function of the state (React + TypeScript).** One reducer turns what happened into the next state, and
+  components only draw it. `done` replaces the streamed words, which is how the page takes back an answer that failed
+  the check.
+- **Login written by hand with `httpx`, not a library,** so every step is visible: `state` and PKCE, a signed
+  `HttpOnly` cookie, and the GitHub token thrown away after one question.
+- **Authentication and authorization are separate.** GitHub says who you are; my list says whether you may come in, and
+  is checked on every request.
+- **A conversation has an owner,** and someone else's id gives the same 404 as one that doesn't exist.
+- **Node only builds.** A first Docker stage builds the page; the final image is Python only.
+- **One browser test.** It checks that the parts fit (login, streaming, sources, reload, logout); the details are tested
+  faster in Vitest and pytest.
 
 ## Known limitations
 
@@ -627,15 +702,14 @@ push the image, store the key and load the notes (`infra/deploy.sh`, `ingest.sh`
 - No access control per course.
 - The HNSW index is approximate.
 - A 3B model sometimes answers from its own knowledge despite the prompt.
-- Sessions live in memory: they are lost when the server restarts, and they only work with one server process.
-- No login and no rate limiting.
+- Conversations live in memory and keep only the last 5 turns: a restart loses them, reopening a long one shows 5, and
+  they work with only one server process.
 - The follow-up search trick (previous question + new question) can drift when the topic changes.
 - No retries, and no fallback from one provider to another.
 - Prices are hard-coded and dated (2026-11-15); they change often and must be re-checked by hand.
 - Token counts come from the local model's tokenizer, so hosted costs are estimates: hosted tokenizers count a bit differently.
 - Some OpenAI reasoning models only accept the default temperature, and the code always sends one.
 - The OpenAI- and Anthropic-compatible endpoints of Ollama use its default context size: `num_ctx` can't be set per request there (the native endpoint sets it to 8192), so a long prompt can be cut.
-- The chat page is plain JavaScript (no TypeScript) and has no automated browser test; I only tested it by hand in Chrome.
 - `ask` still has no conversation history; only the chat page and API do.
 - "Sent" only moves a file from `drafts/` to `sent/`; nothing is delivered, in the agent or over MCP.
 - One approver, at the terminal: no asynchronous approval and no audit log of who approved what.
@@ -658,3 +732,12 @@ push the image, store the key and load the notes (`infra/deploy.sh`, `ingest.sh`
 - The LangGraph version has no tracing (nor does `run_sdk`).
 - If the program crashes after a tool finishes but before its checkpoint is saved, resuming runs that tool again. A draft could be saved twice, and with real email a message could go out twice.
 - The engine evals ran once per engine, so a difference of one or two cases may be noise.
+- Login is OAuth 2.0, not OpenID Connect: there is no ID token, the server asks GitHub's API who you are.
+- The session is only a signed cookie, so a copied cookie works until it expires (8 hours), even after logging out.
+- No rate limit.
+- The AWS deploy has no login and no HTTPS: only the security group (my IP) protects it.
+- Without the login variables the server is open to anyone who can reach it.
+- The allow-list holds usernames: a renamed account frees its old name for someone else.
+- If the login expires while the page is open, the next question shows "HTTP 401" until you reload.
+- Switching conversations during an answer cancels it, and it isn't saved.
+- The page shows no timing, tokens or cost; the API still sends them.
