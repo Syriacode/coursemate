@@ -32,7 +32,34 @@ h2 {
   font-size: 1rem;
 }
 
+/* the top bar (when login is on) takes what it needs; the columns get the rest */
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.account {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem 1rem;
+  border-bottom: 1px solid GrayText;
+}
+
+.account .error {
+  margin: 0;
+}
+
+.welcome {
+  padding: 3rem 1rem;
+  text-align: center;
+}
+
 .layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr) 20rem;
   grid-template-rows: minmax(0, 1fr);

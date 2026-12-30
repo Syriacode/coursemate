@@ -19,6 +19,29 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await response.json()) as T
 }
 
+/** Who is asking? A union, like Action: the page has to handle each answer. */
+export type Me =
+  | { kind: 'in'; user: string; login: boolean } // login: false means no login is set up
+  | { kind: 'out' }
+  | { kind: 'unreachable' }
+
+export async function getMe(): Promise<Me> {
+  try {
+    const response = await fetch('/api/me')
+    if (response.status === 401) return { kind: 'out' }
+    if (!response.ok) return { kind: 'unreachable' }
+    const { user, login } = await response.json()
+    return { kind: 'in', user, login }
+  } catch {
+    return { kind: 'unreachable' } // no answer at all, or not JSON
+  }
+}
+
+export async function logout(): Promise<void> {
+  const response = await fetch('/auth/logout', { method: 'POST' })
+  if (!response.ok) throw new Error(await problem(response))
+}
+
 export function listConversations(): Promise<Conversation[]> {
   return getJson('/api/sessions')
 }
