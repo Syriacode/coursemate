@@ -17,6 +17,14 @@ py -m ruff check .
 py -m ruff format --check .
 ```
 
+For the web app in `web/`:
+
+```bash
+npm --prefix web test
+npm --prefix web run lint
+npm --prefix web run build
+```
+
 - Activate the venv before starting Claude Code: `source .venv/Scripts/activate`.
 - Start Postgres with `docker compose up -d` before running tests.
 - Tests never call a real model or the network: use `FakeStreamer`, `FakeClient`, `FakeEmbedder`, and `httpx.MockTransport` for HTTP.
@@ -34,6 +42,9 @@ py -m ruff format --check .
 - Never remove a guardrail to make a test pass: the attack tests in tests/test_attacks.py are the specification.
 - Never run terraform plan, apply or destroy, aws, or infra/*.sh: I run cloud commands myself. You may run terraform fmt, init and validate.
 - In a LangGraph node, nothing with a side effect goes before interrupt(), and the tools node never gets a retry policy.
+- In web/, never use dangerouslySetInnerHTML.
+- The reducer never changes its input: it returns a new state.
+- After changing web/, run its tests, lint and build.
 
 ## Plan
 
@@ -45,6 +56,7 @@ py -m ruff format --check .
 - `GUIDE-guardrails.md` (Nov 27): guardrails and prompt injection.
 - `GUIDE-aws.md` (Dec 3): ship CourseMate to AWS with Terraform.
 - `GUIDE-langgraph.md`: the agent on LangGraph.
+- `GUIDE-web.md`: the web app in React + TypeScript, with GitHub login.
 
 ## Environment
 
